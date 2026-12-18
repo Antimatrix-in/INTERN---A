@@ -148,11 +148,21 @@ def _build_passed_candidate_payload(result, attempt, assessment, user, profile, 
         getattr(profile, 'department', None) if profile else None,
     ) or (profile.job_title if profile else None)
 
-    duration = (
-        (profile.duration.strip() if profile and profile.duration else '')
-        or (offer.internship_duration.strip() if offer and offer.internship_duration else '')
+    raw_dur = (
+        (offer.internship_duration.strip() if offer and offer.internship_duration else '')
+        or (profile.duration.strip() if profile and profile.duration else '')
         or None
     )
+    if raw_dur:
+        dlow = raw_dur.lower()
+        if '3' in dlow or 'three' in dlow:
+            duration = '3 Months'
+        elif '1' in dlow or 'one' in dlow:
+            duration = '1 Month'
+        else:
+            duration = raw_dur
+    else:
+        duration = None
 
     completed_dt = attempt.submitted_at or result.created_at
     offer_issued = bool(offer and is_offer_record_eligible(offer))

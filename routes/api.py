@@ -12,6 +12,7 @@ from services.offer_issued_api_service import (
     get_offer_issued_candidate_by_id,
     list_offer_issued_candidates,
     verify_offer_api_request,
+    verify_post_api_request,
 )
 from services.passed_candidates_api_service import (
     get_passed_candidate_by_id,
@@ -285,3 +286,52 @@ def passed_candidate_detail(candidate_id):
         "data": candidate_payload,
         "candidate": candidate_payload
     }), 200
+
+
+@api_bp.route('/candidates/<candidate_id>/issue-offer', methods=['POST'])
+def api_issue_candidate_offer(candidate_id):
+    """
+    Authenticated server-to-server POST endpoint invoking the existing Assessment Portal
+    offer-letter generation, approval, and Brevo email delivery workflow idempotently.
+    Never introduces state-changing GET endpoints.
+    """
+    endpoint_label = '/api/v1/candidates/<candidate_id>/issue-offer'
+    allowed, retry_after = check_offer_api_rate_limit(request)
+    if not allowed:
+        _audit_log(endpoint_label, 429, f"rate_limited retry_after={retry_after}s")
+        resp = jsonify({"success": False, "error": "Rate limit exceeded. Please try again later."})
+        resp.status_code = 429
+        resp.headers['Retry-After'] = str(retry_after)
+        return resp
+
+    is_valid, status_code, auth_err = verify_post_api_request(request)
+    if not is_valid:
+        _audit_log(endpoint_label, status_code, f"auth_failed={auth_err}")
+        return jsonify({"success": False, "error": auth_err}), status_code
+
+    clean_id = (candidate_id or '').strip()
+    if not clean_id or len(clean_id) > 64:
+        return jsonify({"success": False, "error": "Invalid candidate identifier."}), 400
+
+    payload = request.get_json(silent=True) or {}
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "error": "JSON payload expected."}), 400
+
+    confirm_approval = bool(payload.get('confirm_approval', False))
+    joining_date = (payload.get('joining_date') or '').strip() or None
+
+    from services.offer_letter_service import issue_or_dispatch_candidate_offer
+    ok, http_code, meta, message = issue_or_dispatch_candidate_offer(
+        clean_id,
+        confirm_approval=confirm_approval,
+        joining_date=joining_date,
+    )
+    _audit_log(endpoint_label, http_code, f"candidate_id={clean_id} ok={ok} code={meta.get('error_code', meta.get('offer_status', ''))}")
+
+    res_body = dict(meta or {})
+    res_body['success'] = bool(ok)
+    if ok:
+        res_body['message'] = message
+    else:
+        res_body['error'] = message
+    return jsonify(res_body), http_code

@@ -158,6 +158,52 @@ def verify_offer_api_request(req):
     return True, 200, None
 
 
+def verify_post_api_request(req):
+    """
+    Verify server-to-server POST credentials using ASSESSMENT_API_KEY (if configured)
+    and HMAC-SHA256 over {timestamp}.{raw_body_bytes} or {timestamp}.POST:{path}.
+    Fails closed when no secret is configured.
+    """
+    configured_api_key = _get_config_value('ASSESSMENT_API_KEY')
+    configured_sync_secret = _get_config_value('ASSESSMENT_SYNC_SECRET')
+
+    if not configured_api_key and not configured_sync_secret:
+        return False, 401, "API authentication is not configured on server."
+
+    if configured_api_key:
+        provided_key = _extract_provided_api_key(req)
+        if not provided_key:
+            return False, 401, "Authentication failed: missing API key."
+        if not hmac.compare_digest(provided_key, configured_api_key):
+            return False, 403, "Authentication failed: invalid API key."
+
+    if configured_sync_secret:
+        signature = (req.headers.get('X-Sync-Signature') or '').strip()
+        timestamp_str = (req.headers.get('X-Sync-Timestamp') or '').strip()
+        if not signature or not timestamp_str:
+            return False, 401, "Authentication failed: missing HMAC signature or timestamp headers."
+        try:
+            timestamp = int(timestamp_str)
+        except (ValueError, TypeError):
+            return False, 401, "Authentication failed: invalid timestamp format."
+
+        drift = abs(int(time.time()) - timestamp)
+        if drift > DEFAULT_TIMESTAMP_WINDOW_SECONDS:
+            return False, 401, f"Authentication failed: timestamp expired (drift {drift}s > {DEFAULT_TIMESTAMP_WINDOW_SECONDS}s)."
+
+        raw_body = req.get_data() or b''
+        secret_bytes = configured_sync_secret.encode('utf-8')
+        sig_lower = signature.lower()
+        candidates = [
+            f"{timestamp}.".encode('utf-8') + raw_body,
+            f"{timestamp}.POST:{req.path}".encode('utf-8'),
+        ]
+        if not any(hmac.compare_digest(sig_lower, hmac.new(secret_bytes, msg, hashlib.sha256).hexdigest().lower()) for msg in candidates):
+            return False, 401, "Authentication failed: invalid HMAC signature."
+
+    return True, 200, None
+
+
 def check_offer_api_rate_limit(req):
     """
     Lightweight sliding-window per-client rate check for server-to-server read APIs.
